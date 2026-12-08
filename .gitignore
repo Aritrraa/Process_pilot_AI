@@ -1,4 +1,9 @@
-﻿# Python virtual environments and caches
+﻿# Environment files (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Python virtual environments and caches
 __pycache__/
 *.pyc
 *.pyo
