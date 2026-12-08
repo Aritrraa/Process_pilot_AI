@@ -108,9 +108,9 @@ async def get_system_analytics(db: AsyncSession, current_user: User = None) -> d
     
     def get_sort_key(log):
         if not log.timestamp:
-            return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+            return datetime.datetime.min.replace(tzinfo=datetime.UTC)
         if log.timestamp.tzinfo is None:
-            return log.timestamp.replace(tzinfo=datetime.timezone.utc)
+            return log.timestamp.replace(tzinfo=datetime.UTC)
         return log.timestamp
 
     sorted_logs = sorted(scoped_logs, key=get_sort_key, reverse=True)[:10]

@@ -359,7 +359,7 @@ class LLMClient:
         except Exception as e:
             err_str = str(e).lower()
             if "404" in err_str or "not found" in err_str or "not supported" in err_str:
-                logger.warning(f"gemini-1.5-flash not found or unsupported. Fetching available models...")
+                logger.warning("gemini-1.5-flash not found or unsupported. Fetching available models...")
                 available = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
                 logger.info(f"Available Gemini models: {available}")
                 
@@ -483,7 +483,7 @@ class LLMClient:
         except Exception as e:
             err_str = str(e).lower()
             if "404" in err_str or "not found" in err_str or "not supported" in err_str:
-                logger.warning(f"gemini-1.5-flash not found or unsupported. Fetching available models...")
+                logger.warning("gemini-1.5-flash not found or unsupported. Fetching available models...")
                 available = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
                 
                 fallback = next((m for m in available if "gemini-1.5-flash" in m or "gemini-pro" in m), None)

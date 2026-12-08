@@ -1,7 +1,12 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
-import asyncio
-from unittest.mock import patch, MagicMock, AsyncMock
 from app.llm_client import LLMClient
+
+
+class MockProviderError(Exception):
+    """Mock exception raised by simulated Groq completions."""
+
 
 class MockModelData:
     def __init__(self, model_id):
@@ -50,7 +55,7 @@ class TestGroqFallbackLogic:
             async def create(self, model, **kwargs):
                 self.calls.append(model)
                 if len(self.calls) == 1:
-                    raise Exception("model_not_found")
+                    raise MockProviderError("model_not_found")
                 
                 # Successful response for fallback
                 mock_msg = MagicMock()
@@ -97,7 +102,7 @@ class TestGroqFallbackLogic:
             async def create(self, model, **kwargs):
                 self.calls.append(model)
                 if len(self.calls) == 1:
-                    raise Exception("decommissioned")
+                    raise MockProviderError("decommissioned")
                 
                 class MockDelta:
                     content = "Stream Success"
@@ -144,7 +149,7 @@ class TestGroqFallbackLogic:
             nonlocal calls
             calls += 1
             if calls < 3:
-                raise Exception("500 Internal Server Error")
+                raise MockProviderError("500 Internal Server Error")
             yield "Success after retry"
             
         with patch.object(client, '_stream_groq', side_effect=mock_stream_groq):

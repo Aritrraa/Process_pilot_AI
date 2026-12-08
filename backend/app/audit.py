@@ -3,7 +3,7 @@ Audit Trail System — logs all significant actions for compliance.
 Free-tier compatible: stores in SQLite/PostgreSQL, no external services.
 """
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -36,7 +36,7 @@ async def log_action(
             resource_id=resource_id,
             details=details,
             ip_address=ip_address,
-            created_at=datetime.now(timezone.utc)
+            created_at=datetime.now(UTC)
         )
         db.add(entry)
         await db.commit()

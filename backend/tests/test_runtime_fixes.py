@@ -15,11 +15,14 @@ Tests cover:
 """
 
 import re
-import pytest
-from unittest.mock import patch, MagicMock, AsyncMock
-import asyncio
+from unittest.mock import MagicMock
 
+import pytest
 from app.llm_client import LLMClient
+
+
+class MockProviderError(Exception):
+    """Mock exception raised by simulated LLM provider calls."""
 
 
 # ========== HELPER: is_trivial check matching ceo_agent.py L835 ==========
@@ -78,13 +81,14 @@ class TestTrivialQueryRouting:
     def test_trivial_code_skips_analytics(self):
         """Verify the code structure: analytics is inside the else branch."""
         import inspect
+
         from app.agents.ceo_agent import CEOAgent
         source = inspect.getsource(CEOAgent.process_query_stream)
         # Find the positions of key markers
         trivial_short_circuit_pos = source.find("# --- TRIVIAL QUERY SHORT-CIRCUIT ---")
         analytics_pos = source.find("get_system_analytics")
-        org_directory_pos = source.find("_get_org_directory", analytics_pos if analytics_pos > 0 else 0)
-        conversation_history_pos = source.find("_build_conversation_history", analytics_pos if analytics_pos > 0 else 0)
+        org_directory_pos = source.find("_get_org_directory", max(0, analytics_pos))
+        conversation_history_pos = source.find("_build_conversation_history", max(0, analytics_pos))
         # All expensive calls must appear AFTER the trivial short-circuit
         assert trivial_short_circuit_pos > 0, "Trivial short-circuit marker not found"
         assert analytics_pos > trivial_short_circuit_pos, "get_system_analytics must be after trivial check"
@@ -94,6 +98,7 @@ class TestTrivialQueryRouting:
     def test_agents_gated_by_is_trivial(self):
         """SearchAgent/IncidentAgent/GraphAgent must be inside 'if not is_trivial' block."""
         import inspect
+
         from app.agents.ceo_agent import CEOAgent
         source = inspect.getsource(CEOAgent.process_query_stream)
         # Find the is_trivial check and the agent execution
@@ -123,7 +128,7 @@ class TestGroq413Handling:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Error code: 413 - Request too large for model")
+            raise MockProviderError("Error code: 413 - Request too large for model")
 
         client._dispatch = counting_dispatch
         result = await client.call("groq", "test-key", "sys", "hi")
@@ -136,7 +141,7 @@ class TestGroq413Handling:
         client = LLMClient()
 
         async def raise_413(*args, **kwargs):
-            raise Exception("413 Rate limit exceeded for tokens")
+            raise MockProviderError("413 Rate limit exceeded for tokens")
 
         client._dispatch = raise_413
         await client.call("groq", "test-key", "sys", "hi")
@@ -148,7 +153,7 @@ class TestGroq413Handling:
         client = LLMClient()
 
         async def raise_413(*args, **kwargs):
-            raise Exception("413 Request too large")
+            raise MockProviderError("413 Request too large")
             yield  # make it a generator
         client._dispatch_stream = raise_413
 
@@ -168,7 +173,7 @@ class TestGroq413Handling:
         async def raise_500(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Internal Server Error 500")
+            raise MockProviderError("Internal Server Error 500")
 
         client._dispatch = raise_500
         await client.call("groq", "test-key", "sys", "hi", max_retries=3)
@@ -183,7 +188,7 @@ class TestGroq413Handling:
         async def raise_401(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("401 authentication failed")
+            raise MockProviderError("401 authentication failed")
 
         client._dispatch = raise_401
         result = await client.call("groq", "test-key", "sys", "hi")
@@ -316,8 +321,8 @@ class TestEmbeddingAndRAG:
 
     def test_production_blocks_mock_embeddings(self):
         """Production mode must raise RuntimeError for mock embeddings."""
-        from app.vectorstore import EmbeddingProvider
         from app.config import settings
+        from app.vectorstore import EmbeddingProvider
         original_env = settings.ENVIRONMENT
         settings.ENVIRONMENT = "production"
         try:
@@ -330,6 +335,7 @@ class TestEmbeddingAndRAG:
     def test_gemini_embedding_uses_text_embedding_004(self):
         """Gemini embedding must use models/text-embedding-004, supported by >=0.5.2."""
         import inspect
+
         from app.vectorstore import EmbeddingProvider
         source = inspect.getsource(EmbeddingProvider.get_embedding)
         assert "models/text-embedding-004" in source
@@ -337,6 +343,7 @@ class TestEmbeddingAndRAG:
     def test_openai_embedding_uses_text_embedding_3_small(self):
         """OpenAI embedding must use text-embedding-3-small."""
         import inspect
+
         from app.vectorstore import EmbeddingProvider
         source = inspect.getsource(EmbeddingProvider.get_embedding)
         assert "text-embedding-3-small" in source
@@ -348,6 +355,7 @@ class TestEmbeddingAndRAG:
     def test_openai_embedding_requests_768_dimensions(self):
         """OpenAI embedding call must request dimensions=768."""
         import inspect
+
         from app.vectorstore import EmbeddingProvider
         source = inspect.getsource(EmbeddingProvider.get_embedding)
         assert "dimensions=EMBEDDING_DIMENSION" in source
@@ -355,6 +363,7 @@ class TestEmbeddingAndRAG:
     def test_search_agent_exception_logged_with_exc_info(self):
         """CEOAgent must log SearchAgent exceptions with exc_info for full traceback."""
         import inspect
+
         from app.agents.ceo_agent import CEOAgent
         source = inspect.getsource(CEOAgent.process_query_stream)
         assert "exc_info=res[0]" in source
@@ -362,13 +371,13 @@ class TestEmbeddingAndRAG:
     def test_search_agent_error_includes_exception_type(self):
         """CEOAgent step result must include the exception type name."""
         import inspect
+
         from app.agents.ceo_agent import CEOAgent
         source = inspect.getsource(CEOAgent.process_query_stream)
         assert "type(res[0]).__name__" in source
 
     def test_api_keys_redacted_in_error_step(self):
         """Error messages must redact long alphanumeric strings that look like keys."""
-        import re
         safe_msg = "Error with key sk-abc123456789012345678901234567890 for model"
         safe_msg = re.sub(r'[A-Za-z0-9_\-]{20,}', '[REDACTED]', safe_msg)
         assert "sk-abc" not in safe_msg
@@ -388,6 +397,7 @@ class TestGeminiSDKCompat:
     def test_no_system_instruction_in_gemini_code(self):
         """system_instruction must NOT be passed to GenerativeModel (unsupported in 0.4.1)."""
         import inspect
+
         from app.llm_client import LLMClient
         call_source = inspect.getsource(LLMClient._call_gemini)
         stream_source = inspect.getsource(LLMClient._stream_gemini)
@@ -397,6 +407,7 @@ class TestGeminiSDKCompat:
     def test_gemini_model_name_valid(self):
         """Code must use gemini-1.5-flash which is fully supported by SDK >=0.5.2."""
         import inspect
+
         from app.llm_client import LLMClient
         source = inspect.getsource(LLMClient._call_gemini)
         assert "gemini-1.5-flash" in source
@@ -404,6 +415,7 @@ class TestGeminiSDKCompat:
     def test_generate_content_async_supports_stream(self):
         """Installed SDK must support stream= parameter."""
         import inspect
+
         import google.generativeai as genai
         sig = inspect.signature(genai.GenerativeModel.generate_content_async)
         assert "stream" in sig.parameters
@@ -417,6 +429,7 @@ class TestGroqSingleKeyRAG:
     def test_embedding_fallback_hierarchy(self):
         """CEOAgent must fallback from Groq to OpenAI/Gemini/INFRA for embeddings."""
         import inspect
+
         from app.agents.ceo_agent import CEOAgent
         source = inspect.getsource(CEOAgent.process_query_stream)
         # Verify the code checks that embedding_provider is not groq
@@ -434,6 +447,7 @@ class TestSSEContract:
     def test_sse_types_in_ceo_agent(self):
         """CEOAgent must emit metadata, chunk, error, and done SSE types."""
         import inspect
+
         from app.agents.ceo_agent import CEOAgent
         source = inspect.getsource(CEOAgent.process_query_stream)
         assert "'type': 'metadata'" in source
@@ -462,6 +476,7 @@ class TestOpenAIUnchanged:
 
     def test_openai_model_is_gpt4o_mini(self):
         import inspect
+
         from app.llm_client import LLMClient
         source = inspect.getsource(LLMClient._call_openai)
         assert "gpt-4o-mini" in source
@@ -469,6 +484,7 @@ class TestOpenAIUnchanged:
     def test_openai_uses_system_role(self):
         """OpenAI must use proper system/user message roles (not prepending)."""
         import inspect
+
         from app.llm_client import LLMClient
         source = inspect.getsource(LLMClient._call_openai)
         assert '"role": "system"' in source
@@ -501,7 +517,6 @@ class TestSVGBug:
         # The LLM model may generate SVG markup in its response.
         # DOMPurify.sanitize(text, {ALLOWED_TAGS:[]}) strips all HTML/SVG tags
         # but preserves inner text content, so '<svg>svg</svg>' becomes 'svg'.
-        pass
 
 
 # ========== 11. QUOTA EXHAUSTION / DETERMINISTIC ERROR HANDLING ==========
@@ -518,7 +533,7 @@ class TestQuotaExhaustion:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("RESOURCE_EXHAUSTED: Individual quota reached. Upgrade your subscription. Resets in 167h.")
+            raise MockProviderError("RESOURCE_EXHAUSTED: Individual quota reached. Upgrade your subscription. Resets in 167h.")
 
         client._dispatch = counting_dispatch
         result = await client.call("groq", "real-key", "sys", "hi")
@@ -535,7 +550,7 @@ class TestQuotaExhaustion:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("RESOURCE_EXHAUSTED: Individual quota reached. Resets in 167h.")
+            raise MockProviderError("RESOURCE_EXHAUSTED: Individual quota reached. Resets in 167h.")
             yield  # generator
 
         client._dispatch_stream = counting_dispatch
@@ -556,7 +571,7 @@ class TestQuotaExhaustion:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Error code: 429 RESOURCE_EXHAUSTED")
+            raise MockProviderError("Error code: 429 RESOURCE_EXHAUSTED")
 
         client._dispatch = counting_dispatch
         result = await client.call("groq", "real-key", "sys", "hi")
@@ -571,7 +586,7 @@ class TestQuotaExhaustion:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Please upgrade your subscription to increase limits")
+            raise MockProviderError("Please upgrade your subscription to increase limits")
 
         client._dispatch = counting_dispatch
         await client.call("groq", "real-key", "sys", "hi")
@@ -586,7 +601,7 @@ class TestQuotaExhaustion:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Quota exceeded. Resets in 167 hours")
+            raise MockProviderError("Quota exceeded. Resets in 167 hours")
 
         client._dispatch = counting_dispatch
         await client.call("groq", "real-key", "sys", "hi")
@@ -598,7 +613,7 @@ class TestQuotaExhaustion:
         client = LLMClient()
 
         async def raise_quota(*args, **kwargs):
-            raise Exception("RESOURCE_EXHAUSTED: Individual quota reached")
+            raise MockProviderError("RESOURCE_EXHAUSTED: Individual quota reached")
 
         client._dispatch = raise_quota
         await client.call("groq", "real-key", "sys", "hi")
@@ -610,7 +625,7 @@ class TestQuotaExhaustion:
         client = LLMClient()
 
         async def raise_quota(*args, **kwargs):
-            raise Exception("RESOURCE_EXHAUSTED: Individual quota reached")
+            raise MockProviderError("RESOURCE_EXHAUSTED: Individual quota reached")
 
         client._dispatch = raise_quota
         result = await client.call("groq", "real-key", "sys", "hi")
@@ -630,7 +645,7 @@ class TestDeterministicErrorFastFail:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Error: 403 Forbidden - Permission denied")
+            raise MockProviderError("Error: 403 Forbidden - Permission denied")
 
         client._dispatch = counting_dispatch
         await client.call("groq", "real-key", "sys", "hi")
@@ -645,7 +660,7 @@ class TestDeterministicErrorFastFail:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Error: model_terms_required for canopylabs/orpheus")
+            raise MockProviderError("Error: model_terms_required for canopylabs/orpheus")
 
         client._dispatch = counting_dispatch
         await client.call("groq", "real-key", "sys", "hi")
@@ -660,7 +675,7 @@ class TestDeterministicErrorFastFail:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("404 models/gemini-1.5-flash is not found")
+            raise MockProviderError("404 models/gemini-1.5-flash is not found")
             yield
 
         client._dispatch_stream = counting_dispatch
@@ -681,7 +696,7 @@ class TestDeterministicErrorFastFail:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Internal Server Error 500")
+            raise MockProviderError("Internal Server Error 500")
 
         client._dispatch = counting_dispatch
         await client.call("groq", "real-key", "sys", "hi", max_retries=3)
@@ -696,7 +711,7 @@ class TestDeterministicErrorFastFail:
         async def counting_dispatch(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise Exception("Connection timed out")
+            raise MockProviderError("Connection timed out")
 
         client._dispatch = counting_dispatch
         await client.call("groq", "real-key", "sys", "hi", max_retries=2)
@@ -709,6 +724,7 @@ class TestGroqSDKRetryDisabled:
     def test_call_groq_disables_sdk_retries(self):
         """_call_groq must set max_retries=0."""
         import inspect
+
         from app.llm_client import LLMClient
         source = inspect.getsource(LLMClient._call_groq)
         assert "max_retries=0" in source
@@ -716,6 +732,7 @@ class TestGroqSDKRetryDisabled:
     def test_stream_groq_disables_sdk_retries(self):
         """_stream_groq must set max_retries=0."""
         import inspect
+
         from app.llm_client import LLMClient
         source = inspect.getsource(LLMClient._stream_groq)
         assert "max_retries=0" in source
